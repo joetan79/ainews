@@ -29,6 +29,16 @@ class NewsArticle(Base):
     is_published = Column(Boolean, default=True)
 
 
+class DailyEdition(Base):
+    """One edited issue a day from ABbot's news desk; `data` is its JSON."""
+    __tablename__ = "daily_editions"
+
+    date = Column(String, primary_key=True)  # YYYY-MM-DD
+    data = Column(Text, nullable=False)
+    is_published = Column(Boolean, default=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class XPost(Base):
     __tablename__ = "x_posts"
 

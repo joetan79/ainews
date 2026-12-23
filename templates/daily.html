@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% macro tri(en, hans, hant) %}<span class="l-en" lang="en">{{ en }}</span><span class="l-hans" lang="zh-Hans">{{ hans }}</span><span class="l-hant" lang="zh-Hant">{{ hant }}</span>{% endmacro %}
+
+{% block title %}{{ items[0].headline_en }} — AI & Tech Daily, {{ day.strftime('%d %b %Y') }}{% endblock %}
+{% block description %}{{ items | map(attribute='headline_en') | join(' · ') | truncate(155) }}{% endblock %}
+{% block og_type %}article{% endblock %}
+
+{% block head_extra %}
+<style>
+  .ed { max-width:720px; margin:0 auto; padding:2.5rem 1.25rem 4rem; font-family:'DM Sans','PingFang SC','PingFang TC','Noto Sans CJK SC','Microsoft YaHei',sans-serif; color:var(--text-primary); }
+  .ed .l-en, .ed .l-hans, .ed .l-hant { display:none; }
+  .ed[data-lang="en"] .l-en, .ed[data-lang="hans"] .l-hans, .ed[data-lang="hant"] .l-hant { display:inline; }
+  .ed-draft { border:1px dashed var(--accent); border-radius:0.5rem; padding:0.6rem 0.9rem; font-size:0.875rem; margin-bottom:1.5rem; color:var(--text-muted); }
+  .ed-top { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:1rem; }
+  .ed-date { font-size:0.9375rem; color:var(--text-muted); }
+  .ed-lang { display:flex; border:1px solid var(--border); border-radius:0.5rem; overflow:hidden; }
+  .ed-lang button { min-width:3.5rem; min-height:2.75rem; padding:0 0.9rem; background:none; border:0; color:var(--text-muted); font:inherit; font-size:0.9375rem; cursor:pointer; }
+  .ed-lang button[aria-pressed="true"] { background:var(--accent); color:#0A0A0B; font-weight:600; }
+  .ed-lang button:focus-visible { outline:2px solid var(--text-primary); outline-offset:-3px; }
+  .ed h1 { font-family:'Playfair Display','Songti SC','Noto Serif CJK SC',serif; font-weight:900; font-size:clamp(1.75rem,5vw,2.5rem); line-height:1.2; margin:1.25rem 0 0; }
+  .ed-item { padding:2rem 0; border-top:1px solid var(--border); }
+  .ed-item:first-of-type { margin-top:1.75rem; }
+  .ed-item h2 { font-size:1.375rem; font-weight:600; line-height:1.4; margin:0 0 0.75rem; text-wrap:pretty; }
+  .ed-item p { font-size:1.0625rem; line-height:1.75; margin:0 0 1rem; }
+  .ed-tag { font-size:0.875rem; color:var(--text-muted); margin:0 0 0.5rem !important; }
+  .ed-why { background:var(--bg-secondary); border-radius:0.625rem; padding:0.9rem 1.1rem; }
+  .ed-why strong { display:block; font-size:0.9375rem; margin-bottom:0.2rem; }
+  .ed-src { font-size:0.9375rem !important; color:var(--text-muted); margin:0 !important; }
+  .ed-src a { color:var(--accent); overflow-wrap:anywhere; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="ed" id="ed" data-lang="en">
+  {% if draft %}<div class="ed-draft">{{ tri('Preview for Joe. Not public.', '给 Joe 的预览，尚未公开。', '給 Joe 的預覽，尚未公開。') }}</div>{% endif %}
+  <div class="ed-top">
+    <time class="ed-date" datetime="{{ day.strftime('%Y-%m-%d') }}">{{ tri(day.strftime('%-d %B %Y'), day.strftime('%Y年%-m月%-d日'), day.strftime('%Y年%-m月%-d日')) }}</time>
+    <div class="ed-lang" role="group" aria-label="Language">
+      <button type="button" data-set="en" lang="en">English</button>
+      <button type="button" data-set="hans" lang="zh-Hans">简体</button>
+      <button type="button" data-set="hant" lang="zh-Hant">繁體</button>
+    </div>
+  </div>
+  <h1>{{ tri('The AI news that matters today', '今天值得知道的 AI 新闻', '今天值得知道的 AI 新聞') }}</h1>
+
+  {% for it in items %}
+  <article class="ed-item">
+    {% if it.status != 'confirmed' %}<p class="ed-tag">{{ tri('Reported, not officially confirmed', '媒体报道，未获官方证实', '媒體報導，未獲官方證實') }}</p>{% endif %}
+    <h2>{{ tri(it.headline_en, it.headline_zh, it.headline_hant) }}</h2>
+    <p>{{ tri(it.what_en, it.what_zh, it.what_hant) }}</p>
+    <p class="ed-why"><strong>{{ tri('Why it matters', '为什么重要', '為什麼重要') }}</strong>{{ tri(it.why_en, it.why_zh, it.why_hant) }}</p>
+    <p class="ed-src">{{ tri('Sources: ', '来源：', '來源：') }}{% for s in it.sources[:4] %}<a href="{{ s.url }}" target="_blank" rel="noopener noreferrer">{{ s.domain }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+  </article>
+  {% endfor %}
+</div>
+<script>
+(function () {
+  var ed = document.getElementById('ed'), saved = null;
+  var buttons = ed.querySelectorAll('[data-set]');
+  function show(lang) {
+    ed.dataset.lang = lang;
+    buttons.forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.set === lang); });
+  }
+  try { saved = localStorage.getItem('lang'); } catch (e) {}
+  var nav = (navigator.language || '').toLowerCase();
+  show(['en', 'hans', 'hant'].indexOf(saved) >= 0 ? saved
+    : /^zh.*(tw|hk|mo|hant)/.test(nav) ? 'hant' : nav.indexOf('zh') === 0 ? 'hans' : 'en');
+  buttons.forEach(function (b) {
+    b.addEventListener('click', function () {
+      show(b.dataset.set);
+      try { localStorage.setItem('lang', b.dataset.set); } catch (e) {}
+    });
+  });
+})();
+</script>
+{% endblock %}

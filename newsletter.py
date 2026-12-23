@@ -155,6 +155,10 @@ def send_daily_digest(articles: list) -> int:
         logger.info("No articles — skipping digest.")
         return 0
 
+    # Lead story as the subject, so each day's email looks different
+    lead = articles[0].get("title", "").strip()
+    subject = f"{lead[:90]}{'…' if len(lead) > 90 else ''} | {SITE_NAME}" if lead else f"{SITE_NAME} — Daily Digest"
+
     # Build article cards HTML once (shared across all emails)
     cards_html = ""
     for a in articles:
@@ -216,7 +220,7 @@ def send_daily_digest(articles: list) -> int:
             resend.Emails.send({
                 "from": f"{SITE_NAME} <{get_from_email()}>",
                 "to": email,
-                "subject": f"{SITE_NAME} — Daily Digest",
+                "subject": subject,
                 "html": html,
             })
             sent_count += 1

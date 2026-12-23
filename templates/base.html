@@ -11,9 +11,14 @@
   <meta name="theme-color" content="#06B6D4">
 
   <!-- Open Graph -->
-  <meta property="og:title" content="AI & Tech Daily">
-  <meta property="og:description" content="Your daily AI & tech intelligence">
-  <meta property="og:type" content="website">
+  {% set canonical = SITE_URL ~ (request.url.path if request else '/') ~ ('?page=' ~ page if page is defined and page > 1 else '') %}
+  <link rel="canonical" href="{{ canonical }}">
+  <meta name="description" content="{% block description %}Daily AI and technology news, collected by ABbot from trusted sources.{% endblock %}">
+  <meta property="og:site_name" content="AI & Tech Daily">
+  <meta property="og:title" content="{{ self.title() }}">
+  <meta property="og:description" content="{{ self.description() }}">
+  <meta property="og:url" content="{{ canonical }}">
+  <meta property="og:type" content="{% block og_type %}website{% endblock %}">
   <meta name="twitter:card" content="summary">
 
   <!-- Google Fonts -->

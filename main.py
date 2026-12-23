@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import base64
@@ -19,11 +20,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Red
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from opencc import OpenCC
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
 
-from database import get_db, init_db, SessionLocal, NewsArticle, Subscriber, WhiteboardContent, WhiteboardNote
+from database import get_db, init_db, SessionLocal, NewsArticle, DailyEdition, Subscriber, WhiteboardContent, WhiteboardNote
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,8 @@ def tpl_globals():
     return {"now": datetime.utcnow()}
 
 load_dotenv()
+
+SITE_URL = os.getenv("SITE_URL", "https://news.abai.cloud").rstrip("/")
 
 API_KEY = os.getenv("WEBSITE_API_KEY", "changeme")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")
@@ -103,31 +107,46 @@ def _ws_verify_admin(authorization: Optional[str]) -> bool:
 app = FastAPI(title="AI & Tech Daily")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
+templates.env.globals["SITE_URL"] = SITE_URL
 
 
-def clear_old_articles(days: int = 14):
-    """Delete NewsArticle records older than `days` days."""
+def send_evening_digest():
+    """One email a day: everything published in the last 24 hours."""
+    from newsletter import send_daily_digest
     db = SessionLocal()
     try:
-        cutoff = datetime.utcnow() - timedelta(days=days)
-        deleted = db.query(NewsArticle).filter(NewsArticle.published_date < cutoff).delete()
-        db.commit()
-        logger.info(f"DB cleanup: deleted {deleted} articles older than {days} days")
-    except Exception as e:
-        db.rollback()
-        logger.error(f"DB cleanup error: {e}")
+        articles = (
+            db.query(NewsArticle)
+            .filter(
+                NewsArticle.is_published == True,
+                NewsArticle.created_at >= datetime.utcnow() - timedelta(hours=24),
+            )
+            .order_by(NewsArticle.created_at.desc(), NewsArticle.id.desc())
+            .limit(15)
+            .all()
+        )
+        items = [{
+            "id": a.id,
+            "title": a.title,
+            "summary": a.summary,
+            "category": a.category,
+        } for a in articles]
     finally:
         db.close()
+    try:
+        logger.info(f"Evening digest: {send_daily_digest(items)} emails sent")
+    except Exception as e:
+        logger.error(f"Evening digest error: {e}")
 
 
 @app.on_event("startup")
 def on_startup():
     init_db()
-    clear_old_articles()  # immediate one-time cleanup on startup
     scheduler = BackgroundScheduler()
-    scheduler.add_job(clear_old_articles, "cron", hour=3, minute=30, id="daily_db_cleanup")
+    scheduler.add_job(send_evening_digest, "cron", hour=19, minute=30, id="evening_digest",
+                      misfire_grace_time=600)
     scheduler.start()
-    logger.info("DB cleanup scheduled daily at 03:30")
+    logger.info("Digest scheduled daily at 19:30")
 
 
 # ---------- helpers ----------
@@ -345,7 +364,6 @@ def publish_articles(
         raise HTTPException(status_code=401, detail="Invalid API key")
 
     saved = []
-    saved_dicts = []
     skipped = []
     for item in payload.articles:
         existing = db.query(NewsArticle).filter(NewsArticle.title == _clean(item.title)).first()
@@ -383,22 +401,8 @@ def publish_articles(
         db.add(article)
         db.flush()
         saved.append(article.id)
-        saved_dicts.append({
-            "title": item.title,
-            "summary": item.summary or "",
-            "category": item.category or "AI & Tech",
-            "source_url": item.source_url or "",
-        })
 
     db.commit()
-
-    if saved_dicts:
-        try:
-            from newsletter import send_daily_digest
-            sent = send_daily_digest(saved_dicts)
-            logger.info(f"Auto digest after publish: {sent} emails sent")
-        except Exception as e:
-            logger.error(f"Auto digest error: {e}")
 
     return {"status": "ok", "saved": len(saved), "ids": saved, "skipped": skipped}
 
@@ -430,37 +434,108 @@ async def x_updates_page(request: Request, db: Session = Depends(get_db)):
     )
 
 
+_to_traditional = OpenCC("s2tw").convert
+
+
+@app.post("/api/edition")
+async def save_edition(request: Request, db: Session = Depends(get_db)):
+    """ABbot's news desk stores the day's issue here as a draft."""
+    if not secrets.compare_digest(request.headers.get("x-api-key", "").encode(), API_KEY.encode()):
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    data = await request.json()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(data.get("date", ""))) or not data.get("items"):
+        raise HTTPException(status_code=422, detail="date and items are required")
+    edition = db.get(DailyEdition, data["date"]) or DailyEdition(date=data["date"], is_published=False)
+    edition.data = json.dumps(data, ensure_ascii=False)
+    db.add(edition)
+    db.commit()
+    return {"status": "ok", "date": edition.date, "published": edition.is_published,
+            "preview_url": f"{SITE_URL}/daily/{edition.date}?key={os.getenv('PREVIEW_KEY', '')}"}
+
+
+@app.get("/daily/{date}", response_class=HTMLResponse)
+def daily_edition(date: str, request: Request, key: str = "", db: Session = Depends(get_db)):
+    edition = db.get(DailyEdition, date)
+    preview_key = os.getenv("PREVIEW_KEY", "")
+    allowed = bool(preview_key) and secrets.compare_digest(key.encode(), preview_key.encode())
+    if not edition or not (edition.is_published or allowed):
+        raise HTTPException(status_code=404, detail="Page not found")
+    items = json.loads(edition.data)["items"]
+    for it in items:
+        it["sources"] = [s for s in it["sources"] if str(s.get("url", "")).startswith(("https://", "http://"))]
+        for s in it["sources"]:
+            s["domain"] = urlparse(s["url"]).netloc.removeprefix("www.")
+        for field in ("headline", "what", "why"):
+            it[f"{field}_hant"] = _to_traditional(it[f"{field}_zh"])
+    return templates.TemplateResponse(
+        "daily.html", {
+            "request": request,
+            "items": items,
+            "day": datetime.strptime(date, "%Y-%m-%d"),
+            "draft": not edition.is_published,
+            **tpl_globals(),
+        },
+        headers={} if edition.is_published else {"X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer"},
+    )
+
+
+PAST_PAGE_SIZE = 60
+
+
 @app.get("/past-coverage", response_class=HTMLResponse)
-def past_coverage(request: Request, db: Session = Depends(get_db)):
-    latest_ids = [
-        row.id for row in (
-            db.query(NewsArticle.id)
-            .filter(NewsArticle.is_published == True)
-            .order_by(NewsArticle.created_at.desc(), NewsArticle.id.desc())
-            .limit(30)
-            .all()
-        )
-    ]
-    cutoff = datetime.utcnow() - timedelta(days=14)
+def past_coverage(request: Request, page: int = 1, db: Session = Depends(get_db)):
+    """Everything older than the 30 articles on the homepage, newest first."""
+    published = db.query(NewsArticle).filter(NewsArticle.is_published == True)
+    pages = max(1, -(-max(0, published.count() - 30) // PAST_PAGE_SIZE))
+    if not 1 <= page <= pages:
+        raise HTTPException(status_code=404, detail="Page not found")
     articles = (
-        db.query(NewsArticle)
-        .filter(
-            NewsArticle.is_published == True,
-            NewsArticle.published_date >= cutoff,
-            ~NewsArticle.id.in_(latest_ids) if latest_ids else True,
-        )
-        .order_by(NewsArticle.published_date.desc(), NewsArticle.id.desc())
+        published
+        .order_by(NewsArticle.created_at.desc(), NewsArticle.id.desc())
+        .offset(30 + (page - 1) * PAST_PAGE_SIZE)
+        .limit(PAST_PAGE_SIZE)
         .all()
     )
     for article in articles:
         article.image_url = validate_image_url(article.image_url, article.source_domain)
-    grouped = group_articles_by_date(articles)
     return templates.TemplateResponse(
         "past_coverage.html", {
             "request": request,
-            "grouped_articles": grouped,
+            "grouped_articles": group_articles_by_date(articles),
+            "page": page,
+            "pages": pages,
             **tpl_globals(),
         }
+    )
+
+
+@app.get("/robots.txt", include_in_schema=False)
+def robots_txt():
+    return Response(
+        "User-agent: *\nDisallow: /admin\nDisallow: /login\nDisallow: /whiteboard\n"
+        f"Disallow: /api/\nDisallow: /unsubscribe\n\nSitemap: {SITE_URL}/sitemap.xml\n",
+        media_type="text/plain",
+    )
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+def sitemap_xml(db: Session = Depends(get_db)):
+    rows = (
+        db.query(NewsArticle.id, NewsArticle.created_at, NewsArticle.published_date)
+        .filter(NewsArticle.is_published == True)
+        .order_by(NewsArticle.id.desc())
+        .limit(40000)
+        .all()
+    )
+    urls = [f"<url><loc>{SITE_URL}{path}</loc></url>" for path in ("/", "/past-coverage")]
+    urls += [
+        f"<url><loc>{SITE_URL}/article/{r.id}</loc><lastmod>{(r.created_at or r.published_date):%Y-%m-%d}</lastmod></url>"
+        for r in rows
+    ]
+    return Response(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + "\n".join(urls) + "\n</urlset>\n",
+        media_type="application/xml",
     )
 
 

@@ -6,3 +6,4 @@ python-multipart
 httpx
 python-dotenv
 resend
+opencc-python-reimplemented==0.1.7
